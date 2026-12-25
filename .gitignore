@@ -1,0 +1,7 @@
+/target
+/bios/*.bin
+/iso/*.iso
+/iso/*.zip
+/SaveData/*.ps2
+/SaveData/Savestates/*
+/config/calibration-session.toml

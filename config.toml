@@ -1,0 +1,11 @@
+[emulator]
+bios = "bios/scph70004.bin"
+iso_dir = "iso"
+
+[graphics]
+renderer = "vulkan"
+internal_resolution = 2
+aspect_ratio = "16:9"
+
+[controller]
+controlmap = "config/controlmap.toml"

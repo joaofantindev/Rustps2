@@ -1,0 +1,150 @@
+//! Subsystem de controle: listagem, teste ao vivo, calibração e exportação SDL.
+
+pub mod calibrate;
+pub mod evdev;
+
+use crate::config::{Binding, ControlMap, CONTROL_MAP_PATH};
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+pub struct PadArgs {
+    #[command(subcommand)]
+    pub command: PadCommand,
+}
+
+#[derive(Subcommand)]
+pub enum PadCommand {
+    /// Lista controles conectados (evdev)
+    List,
+    /// Mostra ao vivo os botões/eixos mapeados no padrao PS2
+    Test {
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Calibra o controle por partes e salva config/controlmap.toml
+    Calibrate {
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Mostra os campos do mapa PS2
+    Layout,
+    /// Gera uma linha gamecontrollerdb.txt compativel com SDL/PCSX2
+    ExportSdl {
+        #[arg(long, default_value = CONTROL_MAP_PATH)]
+        map: String,
+    },
+}
+
+pub fn run(args: PadArgs) -> Result<()> {
+    match args.command {
+        PadCommand::List => {
+            let devices = evdev::list_devices()?;
+            if devices.is_empty() {
+                println!("Nenhum controle encontrado.");
+            }
+            for d in devices {
+                println!(
+                    "{} | {:04x}:{:04x} | SDL {} | {} botoes, {} eixos | {}",
+                    d.path.display(), d.vendor_id, d.product_id, d.device_info().guid,
+                    d.keys.len(), d.axes.len(), d.name
+                );
+            }
+        }
+        PadCommand::Test { device } => test(device.as_deref())?,
+        PadCommand::Calibrate { device, out } => calibrate::calibrate(device.as_deref(), out.as_deref())?,
+        PadCommand::Layout => calibrate::print_layout(),
+        PadCommand::ExportSdl { map } => export_sdl(&map)?,
+    }
+    Ok(())
+}
+
+fn test(hint: Option<&str>) -> Result<()> {
+    let map = ControlMap::load(CONTROL_MAP_PATH)?;
+    calibrate::check_missing(&map)?;
+    let (pad, mut dev) = evdev::open(hint)?;
+    println!("Lendo {} com mapa de {}:{}", pad.name, map.device.vendor_id, map.device.product_id);
+    println!("Aperte botoes ou mova os analogicos. Ctrl+C para sair.");
+
+    loop {
+        if let Some(input) = evdev::next_input(&mut dev, &pad, map.settings.axis_threshold)? {
+            let names = find_names(&map, input.binding);
+            if names.is_empty() {
+                continue;
+            }
+            let state = if input.pressed { "PRESS" } else { "RELEASE" };
+            println!("{state:7} {:8.2}  {}", input.normalized, names.join(", "));
+        }
+    }
+}
+
+fn find_names(map: &ControlMap, binding: Binding) -> Vec<String> {
+    let encoded = binding.encode();
+    let mut out: Vec<String> = map
+        .buttons
+        .iter()
+        .filter(|(_, v)| **v == encoded)
+        .map(|(k, _)| k.clone())
+        .collect();
+    out.extend(
+        map.axes
+            .iter()
+            .filter(|(_, v)| **v == encoded)
+            .map(|(k, _)| k.clone()),
+    );
+    out
+}
+
+fn sdl_button_name(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "Triangle" => "y", "Circle" => "b", "Cross" => "a", "Square" => "x",
+        "Select" => "back", "Start" => "start",
+        "L1" => "leftshoulder", "R1" => "rightshoulder",
+        "L2" => "lefttrigger", "R2" => "righttrigger",
+        "L3" => "leftstick", "R3" => "rightstick",
+        "Up" => "dpup", "Right" => "dpright", "Down" => "dpdown", "Left" => "dpleft",
+        _ => return None,
+    })
+}
+
+fn encode_sdl(binding: Binding) -> String {
+    match binding {
+        Binding::Key(code) => format!("b{code}"),
+        Binding::Axis(code, dir) => {
+            if (0x10..=0x13).contains(&code) {
+                let bit = match (code - 0x10, dir) {
+                    (0, 1) => 1, (1, 1) => 2, (0, -1) => 4, (1, -1) => 8,
+                    _ => return format!("h0.{code:x}"),
+                };
+                format!("h0.{bit}")
+            } else {
+                format!("a{code}{}", if dir < 0 { '-' } else { '+' })
+            }
+        }
+    }
+}
+
+fn export_sdl(path: &str) -> Result<()> {
+    let map = ControlMap::load(path)?;
+    calibrate::check_missing(&map)?;
+    let mut parts = vec![map.device.guid.clone(), map.device.name.clone()];
+    for field in crate::config::PS2_BUTTONS {
+        if let (Some(sdl), Some(bind)) = (sdl_button_name(field), map.button(field)) {
+            parts.push(format!("{sdl}:{}", encode_sdl(bind)));
+        }
+    }
+    for (sdl, positive_field) in [
+        ("leftx", "LRight"), ("lefty", "LDown"),
+        ("rightx", "RRight"), ("righty", "RDown"),
+    ] {
+        if let Some(Binding::Axis(code, dir)) = map.axis(positive_field) {
+            let sign = if dir < 0 { "-" } else { "" };
+            parts.push(format!("{sdl}:{sign}a{code}"));
+        }
+    }
+    parts.push("platform:Linux".to_string());
+    println!("{}", parts.join(","));
+    Ok(())
+}
