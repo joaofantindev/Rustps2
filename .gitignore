@@ -5,3 +5,4 @@
 /SaveData/*.ps2
 /SaveData/Savestates/*
 /config/calibration-session.toml
+/config/calibration.log

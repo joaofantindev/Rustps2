@@ -27,9 +27,15 @@ pub enum PadCommand {
         #[arg(long)]
         device: Option<String>,
     },
-    /// Captura o proximo campo (ex.: 'rustps2 pad capture Cross')
+    /// Captura um campo especifico (ex.: 'rustps2 pad capture Cross')
     Capture {
         field: String,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Captura um bloco inteiro em sequencia (left-analog, right-analog, dpad, face, system)
+    Block {
+        name: String,
         #[arg(long)]
         device: Option<String>,
     },
@@ -72,6 +78,7 @@ pub fn run(args: PadArgs) -> Result<()> {
         PadCommand::Test { device } => test(device.as_deref())?,
         PadCommand::Start { device } => calibrate::start(device.as_deref())?,
         PadCommand::Capture { field, device } => calibrate::capture(&field, device.as_deref())?,
+        PadCommand::Block { name, device } => calibrate::block(&name, device.as_deref())?,
         PadCommand::Finish { out } => calibrate::finish(out.as_deref())?,
         PadCommand::Calibrate { device, out } => calibrate::calibrate(device.as_deref(), out.as_deref())?,
         PadCommand::Layout => calibrate::print_layout(),

@@ -1,9 +1,11 @@
 //! Assistente interativo de mapeamento do controle PS2, salvo em TOML.
 //!
-//! Funciona em duas formas:
-//! - `pad start` / `pad capture <campo>` / `pad finish`: um passo por chamada,
-//!   permitindo guiar o usuario botao a botao, parte por parte.
-//! - `pad calibrate`: roda todos os passos seguidos no proprio terminal.
+//! Formas de uso:
+//! - `pad block left-analog`: captura um bloco inteiro em sequencia, avisando antes de cada item
+//! - `pad start` / `pad capture <campo>` / `pad finish`: um passo por chamada
+//! - `pad calibrate`: roda todos os passos seguidos no proprio terminal
+//!
+//! Todo o output e gravado tambem em config/calibration.log.
 
 use super::evdev;
 use crate::config::{
@@ -13,10 +15,30 @@ use crate::config::{
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::path::Path;
 
 pub const SESSION_PATH: &str = "config/calibration-session.toml";
+pub const LOG_PATH: &str = "config/calibration.log";
+
+/// Imprime na tela e grava no log de calibracao.
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        println!("{line}");
+        crate::pad::calibrate::append_log(&line);
+    }};
+}
+
+pub fn append_log(line: &str) {
+    if let Some(parent) = Path::new(LOG_PATH).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(LOG_PATH) {
+        let _ = writeln!(f, "{line}");
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationSession {
@@ -92,11 +114,15 @@ fn load_session() -> Result<CalibrationSession> {
 }
 
 fn save_session(session: &CalibrationSession) -> Result<()> {
-    if let Some(parent) = std::path::Path::new(SESSION_PATH).parent() {
+    if let Some(parent) = Path::new(SESSION_PATH).parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(SESSION_PATH, toml::to_string_pretty(session)?)?;
     Ok(())
+}
+
+fn step_for(field: &str) -> Option<Step> {
+    steps().into_iter().find(|s| s.field == field)
 }
 
 fn next_step(session: &CalibrationSession) -> Option<Step> {
@@ -105,8 +131,12 @@ fn next_step(session: &CalibrationSession) -> Option<Step> {
     })
 }
 
+fn is_assigned(session: &CalibrationSession, field: &str) -> bool {
+    session.buttons.contains_key(field) || session.axes.contains_key(field)
+}
+
 fn print_step(step: &Step, index: usize, total: usize) {
-    println!("[{index}/{total}] {} -> {}", step.part, step.prompt);
+    outln!("[{index}/{total}] {} -> {}", step.part, step.prompt);
     io::stdout().flush().ok();
 }
 
@@ -118,26 +148,31 @@ pub fn start(device_hint: Option<&str>) -> Result<()> {
         axes: BTreeMap::new(),
     };
     save_session(&session)?;
-    println!("Controle: {} (VID:PID {:04x}:{:04x}, SDL GUID {})",
+    outln!("=== Inicio da calibracao ===");
+    outln!("Controle: {} (VID:PID {:04x}:{:04x}, SDL GUID {})",
         pad.name, pad.vendor_id, pad.product_id, pad.device_info().guid);
-    println!("Dispositivo: {} | {} botoes, {} eixos",
+    outln!("Dispositivo: {} | {} botoes, {} eixos",
         pad.path.display(), pad.keys.len(), pad.axes.len());
-    println!("Sessao iniciada. Primeiro passo:");
     if let Some(step) = next_step(&session) {
+        outln!("Primeiro passo sugerido:");
         print_step(&step, 1, steps().len());
     }
     Ok(())
 }
 
-pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
+/// Captura um campo especifico, sem exigir ordem (para calibrar por blocos).
+fn capture_one(field: &str, device_hint: Option<&str>, prompt: Option<&str>) -> Result<String> {
     let mut session = load_session()?;
-    let all = steps();
-    let expected = next_step(&session).ok_or_else(|| anyhow!("calibracao ja concluida, rode 'rustps2 pad finish'"))?;
-    if field != expected.field {
-        bail!("proximo campo esperado eh '{}', nao '{}'", expected.field, field);
+    let step = step_for(field).ok_or_else(|| anyhow!("campo desconhecido: '{field}'"))?;
+    if is_assigned(&session, field) {
+        bail!("campo '{field}' ja foi mapeado");
     }
-    let index = all.iter().position(|s| s.field == field).unwrap() + 1;
-    print_step(&expected, index, all.len());
+    if let Some(p) = prompt {
+        outln!("-> {}", p);
+    } else {
+        outln!("-> {} ({})", step.prompt, step.part);
+    }
+    io::stdout().flush().ok();
 
     let (pad, mut dev) = evdev::open(device_hint.or(Some(&session.device.event_path)))?;
     let threshold = 0.5f32;
@@ -151,12 +186,12 @@ pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
     let binding = loop {
         match evdev::next_input(&mut dev, &pad, threshold)? {
             Some(input) if input.pressed => {
-                if expected.require_axis && !matches!(input.binding, Binding::Axis(..)) {
-                    println!("  -> precisa ser um eixo analogico, nao botao; tente novamente");
+                if step.require_axis && !matches!(input.binding, Binding::Axis(..)) {
+                    outln!("   (precisa ser um eixo analogico, nao botao; tente novamente)");
                     continue;
                 }
                 if used.contains(&input.binding) {
-                    println!("  -> essa entrada ja foi usada em outro campo; tente outra");
+                    outln!("   (essa entrada ja foi usada em outro campo; tente outra)");
                     continue;
                 }
                 break input.binding;
@@ -165,7 +200,7 @@ pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
         }
     };
 
-    // Aguarda soltar para nao capturar o mesmo sinal no passo seguinte.
+    // Aguarda soltar/centralizar para nao capturar o mesmo sinal no passo seguinte.
     loop {
         match evdev::next_input(&mut dev, &pad, threshold)? {
             Some(input) if !input.pressed => break,
@@ -176,19 +211,79 @@ pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
     let encoded = binding.encode();
     if PS2_BUTTONS.contains(&field) {
         session.buttons.insert(field.to_string(), encoded.clone());
-    } else if PS2_AXES.contains(&field) {
+    } else {
         session.axes.insert(field.to_string(), encoded.clone());
     }
     save_session(&session)?;
-    println!("  -> {field} = {encoded}");
+    outln!("   OK: {field} = {encoded}");
+    Ok(encoded)
+}
 
+pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
+    let _ = capture_one(field, device_hint, None)?;
+    let session = load_session()?;
     if let Some(next) = next_step(&session) {
-        let next_index = all.iter().position(|s| s.field == next.field).unwrap() + 1;
-        println!("Proximo passo:");
-        print_step(&next, next_index, all.len());
+        let index = steps().iter().position(|s| s.field == next.field).unwrap() + 1;
+        outln!("Proximo passo sugerido:");
+        print_step(&next, index, steps().len());
     } else {
-        println!("Todos os campos mapeados! Rode 'rustps2 pad finish' para salvar.");
+        outln!("Todos os campos mapeados! Rode 'rustps2 pad finish' para salvar.");
     }
+    Ok(())
+}
+
+/// Blocos de calibracao na ordem em que o usuario vai executar os movimentos.
+pub fn block(name: &str, device_hint: Option<&str>) -> Result<()> {
+    let sequence: &[(&str, &str)] = match name {
+        "left-analog" => &[
+            ("LUp", "Analogico esquerdo para CIMA"),
+            ("LDown", "Analogico esquerdo para BAIXO"),
+            ("LRight", "Analogico esquerdo para DIREITA"),
+            ("LLeft", "Analogico esquerdo para ESQUERDA"),
+            ("L3", "Clique no analogico esquerdo (L3)"),
+        ],
+        "right-analog" => &[
+            ("RUp", "Analogico direito para CIMA"),
+            ("RDown", "Analogico direito para BAIXO"),
+            ("RRight", "Analogico direito para DIREITA"),
+            ("RLeft", "Analogico direito para ESQUERDA"),
+            ("R3", "Clique no analogico direito (R3)"),
+        ],
+        "dpad" => &[
+            ("Up", "D-Pad Cima"),
+            ("Right", "D-Pad Direita"),
+            ("Down", "D-Pad Baixo"),
+            ("Left", "D-Pad Esquerda"),
+        ],
+        "face" => &[
+            ("Triangle", "Triangulo"),
+            ("Circle", "Circulo"),
+            ("Cross", "X (Cross)"),
+            ("Square", "Quadrado"),
+        ],
+        "system" => &[
+            ("Select", "Select"),
+            ("Start", "Start"),
+            ("L1", "L1"),
+            ("R1", "R1"),
+            ("L2", "L2"),
+            ("R2", "R2"),
+        ],
+        other => bail!("bloco desconhecido '{other}' (use: left-analog, right-analog, dpad, face, system)"),
+    };
+
+    // Garante que ha uma sessao ativa, sem sobrescrever o que ja foi mapeado.
+    if !Path::new(SESSION_PATH).exists() {
+        start(device_hint)?;
+    }
+    outln!("=== Bloco: {name} ({} passos) ===", sequence.len());
+    outln!("Execute na ordem abaixo, aguardando o OK de cada item:");
+    for (field, prompt) in sequence {
+        capture_one(field, device_hint, Some(prompt))?;
+    }
+    let session = load_session()?;
+    outln!("Bloco '{name}' concluido ({} de 24 campos mapeados).",
+        session.buttons.len() + session.axes.len());
     Ok(())
 }
 
@@ -204,15 +299,16 @@ pub fn finish(out_path: Option<&str>) -> Result<()> {
     let path = out_path.unwrap_or(CONTROL_MAP_PATH);
     map.save(path)?;
     fs::remove_file(SESSION_PATH)?;
-    println!("Mapa salvo em {path}");
-    println!("GUID SDL para gamecontrollerdb.txt: {}", map.device.guid);
+    outln!("Mapa salvo em {path}");
+    outln!("GUID SDL para gamecontrollerdb.txt: {}", map.device.guid);
+    outln!("=== Calibracao finalizada ===");
     Ok(())
 }
 
 pub fn calibrate(device_hint: Option<&str>, out_path: Option<&str>) -> Result<()> {
     start(device_hint)?;
     for step in steps() {
-        capture(step.field, device_hint)?;
+        capture_one(step.field, device_hint, None)?;
     }
     finish(out_path)
 }
