@@ -160,6 +160,17 @@ pub fn start(device_hint: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn matches_release(captured: Binding, input: &evdev::RawInput) -> bool {
+    if input.pressed {
+        return false;
+    }
+    match (captured, input.binding) {
+        (Binding::Key(a), Binding::Key(b)) => a == b,
+        (Binding::Axis(a, _), Binding::Axis(b, dir)) => a == b && dir == 0,
+        _ => false,
+    }
+}
+
 /// Captura um campo especifico, sem exigir ordem (para calibrar por blocos).
 fn capture_one(field: &str, device_hint: Option<&str>, prompt: Option<&str>) -> Result<String> {
     let mut session = load_session()?;
@@ -200,10 +211,10 @@ fn capture_one(field: &str, device_hint: Option<&str>, prompt: Option<&str>) -> 
         }
     };
 
-    // Aguarda soltar/centralizar para nao capturar o mesmo sinal no passo seguinte.
+    // Aguarda soltar/centralizar a mesma entrada para nao capturar o sinal no passo seguinte.
     loop {
         match evdev::next_input(&mut dev, &pad, threshold)? {
-            Some(input) if !input.pressed => break,
+            Some(input) if matches_release(binding, &input) => break,
             _ => continue,
         }
     }

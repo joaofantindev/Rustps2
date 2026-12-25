@@ -120,13 +120,12 @@ pub fn next_input(dev: &mut Device, pad: &PadDevice, threshold: f32) -> Result<O
     for evt in dev.fetch_events()? {
         match evt.event_type() {
             et if et == EventType::KEY => {
-                if evt.value() != 0 {
-                    return Ok(Some(RawInput {
-                        binding: Binding::Key(evt.code()),
-                        pressed: true,
-                        normalized: 1.0,
-                    }));
-                }
+                let pressed = evt.value() != 0;
+                return Ok(Some(RawInput {
+                    binding: Binding::Key(evt.code()),
+                    pressed,
+                    normalized: if pressed { 1.0 } else { 0.0 },
+                }));
             }
             et if et == EventType::ABSOLUTE => {
                 let norm = pad.normalize(evt.code(), evt.value());

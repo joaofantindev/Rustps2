@@ -98,6 +98,7 @@ fn raw(hint: Option<&str>) -> Result<()> {
     let (pad, mut dev) = evdev::open(hint)?;
     println!("Eventos brutos de {} | botoes: {:?} | eixos: {:?}",
         pad.name, pad.keys, pad.axes);
+    println!("Limites dos eixos: {:?}", pad.axis_limits);
     println!("Pressione botoes / mova eixos. Ctrl+C para sair.");
     for evt in dev.fetch_events()? {
         let t = evt.event_type();
