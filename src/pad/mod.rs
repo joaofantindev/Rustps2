@@ -157,19 +157,26 @@ fn sdl_button_name(field: &str) -> Option<&'static str> {
     })
 }
 
-fn encode_sdl(binding: Binding) -> String {
+/// Converte codigos evdev para os indices de botao/eixo que o SDL usa no Linux.
+fn encode_sdl(binding: Binding, pad: &evdev::PadDevice) -> String {
     match binding {
-        Binding::Key(code) => format!("b{code}"),
+        Binding::Key(code) => {
+            let idx = pad.keys.iter().position(|&k| k == code).unwrap_or(code as usize);
+            format!("b{idx}")
+        }
+        Binding::Axis(code, dir) if (0x10..=0x13).contains(&code) => {
+            let bit = match (code - 0x10, dir) {
+                (0, 1) => 2,   // HAT0X +1 -> direita
+                (0, -1) => 8,  // HAT0X -1 -> esquerda
+                (1, 1) => 4,   // HAT0Y +1 -> baixo
+                (1, -1) => 1,  // HAT0Y -1 -> cima
+                _ => return format!("h0.{code:x}"),
+            };
+            format!("h0.{bit}")
+        }
         Binding::Axis(code, dir) => {
-            if (0x10..=0x13).contains(&code) {
-                let bit = match (code - 0x10, dir) {
-                    (0, 1) => 1, (1, 1) => 2, (0, -1) => 4, (1, -1) => 8,
-                    _ => return format!("h0.{code:x}"),
-                };
-                format!("h0.{bit}")
-            } else {
-                format!("a{code}{}", if dir < 0 { '-' } else { '+' })
-            }
+            let idx = pad.axes.iter().position(|&a| a == code).unwrap_or(code as usize);
+            format!("{}a{idx}", if dir < 0 { "-" } else { "" })
         }
     }
 }
@@ -177,19 +184,19 @@ fn encode_sdl(binding: Binding) -> String {
 fn export_sdl(path: &str) -> Result<()> {
     let map = ControlMap::load(path)?;
     calibrate::check_missing(&map)?;
+    let (pad, _dev) = evdev::open(Some(&map.device.event_path))?;
     let mut parts = vec![map.device.guid.clone(), map.device.name.clone()];
     for field in crate::config::PS2_BUTTONS {
         if let (Some(sdl), Some(bind)) = (sdl_button_name(field), map.button(field)) {
-            parts.push(format!("{sdl}:{}", encode_sdl(bind)));
+            parts.push(format!("{sdl}:{}", encode_sdl(bind, &pad)));
         }
     }
     for (sdl, positive_field) in [
         ("leftx", "LRight"), ("lefty", "LDown"),
         ("rightx", "RRight"), ("righty", "RDown"),
     ] {
-        if let Some(Binding::Axis(code, dir)) = map.axis(positive_field) {
-            let sign = if dir < 0 { "-" } else { "" };
-            parts.push(format!("{sdl}:{sign}a{code}"));
+        if let Some(bind) = map.axis(positive_field) {
+            parts.push(format!("{sdl}:{}", encode_sdl(bind, &pad)));
         }
     }
     parts.push("platform:Linux".to_string());

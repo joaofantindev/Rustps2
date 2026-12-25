@@ -1,0 +1,39 @@
+[device]
+name = "Microntek              USB Joystick"
+vendor_id = 121
+product_id = 6
+guid = "03000000790000000600000000000000"
+event_path = "/dev/input/event10"
+
+[settings]
+axis_threshold = 0.5
+deadzone = 0.0
+axis_scale = 1.33
+
+[buttons]
+Circle = "key:0x0121"
+Cross = "key:0x0122"
+Down = "axis:0x0011:+"
+L1 = "key:0x0124"
+L2 = "key:0x0126"
+L3 = "key:0x012a"
+Left = "axis:0x0010:-"
+R1 = "key:0x0125"
+R2 = "key:0x0127"
+R3 = "key:0x012b"
+Right = "axis:0x0010:+"
+Select = "key:0x0128"
+Square = "key:0x0123"
+Start = "key:0x0129"
+Triangle = "key:0x0120"
+Up = "axis:0x0011:-"
+
+[axes]
+LDown = "axis:0x0001:+"
+LLeft = "axis:0x0000:-"
+LRight = "axis:0x0000:+"
+LUp = "axis:0x0001:-"
+RDown = "axis:0x0005:+"
+RLeft = "axis:0x0002:-"
+RRight = "axis:0x0002:+"
+RUp = "axis:0x0005:-"

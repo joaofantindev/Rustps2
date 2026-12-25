@@ -126,7 +126,7 @@ pub struct DeviceInfo {
 pub struct ControlSettings {
     pub axis_threshold: f32,
     pub deadzone: f32,
-    pub axis_scale: f32,
+    pub axis_scale: f64,
 }
 
 impl Default for ControlSettings {
