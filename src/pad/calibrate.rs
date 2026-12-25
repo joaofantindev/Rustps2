@@ -1,19 +1,39 @@
 //! Assistente interativo de mapeamento do controle PS2, salvo em TOML.
+//!
+//! Funciona em duas formas:
+//! - `pad start` / `pad capture <campo>` / `pad finish`: um passo por chamada,
+//!   permitindo guiar o usuario botao a botao, parte por parte.
+//! - `pad calibrate`: roda todos os passos seguidos no proprio terminal.
 
 use super::evdev;
-use crate::config::{Binding, ControlMap, ControlSettings, PS2_AXES, PS2_BUTTONS, CONTROL_MAP_PATH};
-use anyhow::{bail, Result};
+use crate::config::{
+    Binding, ControlMap, ControlSettings, DeviceInfo, CONTROL_MAP_PATH,
+    PS2_AXES, PS2_BUTTONS,
+};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Write};
 
-struct Step {
-    part: &'static str,
-    field: &'static str,
-    prompt: &'static str,
-    require_axis: bool,
+pub const SESSION_PATH: &str = "config/calibration-session.toml";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationSession {
+    pub device: DeviceInfo,
+    pub buttons: BTreeMap<String, String>,
+    pub axes: BTreeMap<String, String>,
 }
 
-fn steps() -> Vec<Step> {
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub part: &'static str,
+    pub field: &'static str,
+    pub prompt: &'static str,
+    pub require_axis: bool,
+}
+
+pub fn steps() -> Vec<Step> {
     let mut s = Vec::new();
     let parts = [
         ("Parte 1/5 - D-Pad", vec![
@@ -65,83 +85,143 @@ fn steps() -> Vec<Step> {
     s
 }
 
-pub fn calibrate(device_hint: Option<&str>, out_path: Option<&str>) -> Result<()> {
-    let (pad, mut dev) = evdev::open(device_hint)?;
-    println!("Controle selecionado: {} (VID:PID {:04x}:{:04x}, SDL GUID {})",
+fn load_session() -> Result<CalibrationSession> {
+    let text = fs::read_to_string(SESSION_PATH)
+        .with_context(|| format!("sessao de calibracao nao encontrada em {SESSION_PATH} (rode 'rustps2 pad start')"))?;
+    toml::from_str(&text).context("erro ao ler sessao de calibracao")
+}
+
+fn save_session(session: &CalibrationSession) -> Result<()> {
+    if let Some(parent) = std::path::Path::new(SESSION_PATH).parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(SESSION_PATH, toml::to_string_pretty(session)?)?;
+    Ok(())
+}
+
+fn next_step(session: &CalibrationSession) -> Option<Step> {
+    steps().into_iter().find(|s| {
+        !session.buttons.contains_key(s.field) && !session.axes.contains_key(s.field)
+    })
+}
+
+fn print_step(step: &Step, index: usize, total: usize) {
+    println!("[{index}/{total}] {} -> {}", step.part, step.prompt);
+    io::stdout().flush().ok();
+}
+
+pub fn start(device_hint: Option<&str>) -> Result<()> {
+    let (pad, _dev) = evdev::open(device_hint)?;
+    let session = CalibrationSession {
+        device: pad.device_info(),
+        buttons: BTreeMap::new(),
+        axes: BTreeMap::new(),
+    };
+    save_session(&session)?;
+    println!("Controle: {} (VID:PID {:04x}:{:04x}, SDL GUID {})",
         pad.name, pad.vendor_id, pad.product_id, pad.device_info().guid);
-    println!("Dispositivo: {}", pad.path.display());
-    println!("Botoes detectados: {} | Eixos detectados: {}", pad.keys.len(), pad.axes.len());
-    println!();
-    println!("Vou pedir cada controle por partes. Aperte/mova ONLY o item pedido.");
-    println!("Pressione Ctrl+C para cancelar (nada e salvo antes do fim).");
-    println!();
+    println!("Dispositivo: {} | {} botoes, {} eixos",
+        pad.path.display(), pad.keys.len(), pad.axes.len());
+    println!("Sessao iniciada. Primeiro passo:");
+    if let Some(step) = next_step(&session) {
+        print_step(&step, 1, steps().len());
+    }
+    Ok(())
+}
 
-    let mut buttons: BTreeMap<String, String> = BTreeMap::new();
-    let mut axes: BTreeMap<String, String> = BTreeMap::new();
-    let mut used: Vec<Binding> = Vec::new();
+pub fn capture(field: &str, device_hint: Option<&str>) -> Result<()> {
+    let mut session = load_session()?;
+    let all = steps();
+    let expected = next_step(&session).ok_or_else(|| anyhow!("calibracao ja concluida, rode 'rustps2 pad finish'"))?;
+    if field != expected.field {
+        bail!("proximo campo esperado eh '{}', nao '{}'", expected.field, field);
+    }
+    let index = all.iter().position(|s| s.field == field).unwrap() + 1;
+    print_step(&expected, index, all.len());
+
+    let (pad, mut dev) = evdev::open(device_hint.or(Some(&session.device.event_path)))?;
     let threshold = 0.5f32;
-    let steps = steps();
+    let used: Vec<Binding> = session
+        .buttons
+        .values()
+        .chain(session.axes.values())
+        .filter_map(|s| Binding::decode(s).ok())
+        .collect();
 
-    for (i, step) in steps.iter().enumerate() {
-        print!("[{}/{}] {} -> {}: ", i + 1, steps.len(), step.part, step.prompt);
-        io::stdout().flush()?;
-
-        loop {
-            match evdev::next_input(&mut dev, &pad, threshold)? {
-                Some(input) if input.pressed => {
-                    if step.require_axis && !matches!(input.binding, Binding::Axis(..)) {
-                        println!("(preciso de um eixo analogico, nao botao)");
-                        print!("\r[{}/{}] {} -> {}: ", i + 1, steps.len(), step.part, step.prompt);
-                        io::stdout().flush()?;
-                        continue;
-                    }
-                    if used.contains(&input.binding) {
-                        println!("(essa entrada ja foi usada, escolha outra)");
-                        print!("\r[{}/{}] {} -> {}: ", i + 1, steps.len(), step.part, step.prompt);
-                        io::stdout().flush()?;
-                        continue;
-                    }
-                    used.push(input.binding);
-                    let encoded = input.binding.encode();
-                    if PS2_BUTTONS.contains(&step.field) {
-                        buttons.insert(step.field.to_string(), encoded.clone());
-                    } else if PS2_AXES.contains(&step.field) {
-                        axes.insert(step.field.to_string(), encoded.clone());
-                    }
-                    println!("OK  {}", encoded);
-                    break;
+    let binding = loop {
+        match evdev::next_input(&mut dev, &pad, threshold)? {
+            Some(input) if input.pressed => {
+                if expected.require_axis && !matches!(input.binding, Binding::Axis(..)) {
+                    println!("  -> precisa ser um eixo analogico, nao botao; tente novamente");
+                    continue;
                 }
-                _ => continue,
+                if used.contains(&input.binding) {
+                    println!("  -> essa entrada ja foi usada em outro campo; tente outra");
+                    continue;
+                }
+                break input.binding;
             }
+            _ => continue,
         }
+    };
 
-        // Espera o soltar para nao capturar o mesmo sinal no passo seguinte.
-        loop {
-            match evdev::next_input(&mut dev, &pad, threshold)? {
-                Some(input) if !input.pressed => break,
-                _ => continue,
-            }
+    // Aguarda soltar para nao capturar o mesmo sinal no passo seguinte.
+    loop {
+        match evdev::next_input(&mut dev, &pad, threshold)? {
+            Some(input) if !input.pressed => break,
+            _ => continue,
         }
     }
 
+    let encoded = binding.encode();
+    if PS2_BUTTONS.contains(&field) {
+        session.buttons.insert(field.to_string(), encoded.clone());
+    } else if PS2_AXES.contains(&field) {
+        session.axes.insert(field.to_string(), encoded.clone());
+    }
+    save_session(&session)?;
+    println!("  -> {field} = {encoded}");
+
+    if let Some(next) = next_step(&session) {
+        let next_index = all.iter().position(|s| s.field == next.field).unwrap() + 1;
+        println!("Proximo passo:");
+        print_step(&next, next_index, all.len());
+    } else {
+        println!("Todos os campos mapeados! Rode 'rustps2 pad finish' para salvar.");
+    }
+    Ok(())
+}
+
+pub fn finish(out_path: Option<&str>) -> Result<()> {
+    let session = load_session()?;
     let map = ControlMap {
-        device: pad.device_info(),
+        device: session.device,
         settings: ControlSettings::default(),
-        buttons,
-        axes,
+        buttons: session.buttons,
+        axes: session.axes,
     };
+    check_missing(&map)?;
     let path = out_path.unwrap_or(CONTROL_MAP_PATH);
     map.save(path)?;
-    println!();
+    fs::remove_file(SESSION_PATH)?;
     println!("Mapa salvo em {path}");
     println!("GUID SDL para gamecontrollerdb.txt: {}", map.device.guid);
     Ok(())
 }
 
+pub fn calibrate(device_hint: Option<&str>, out_path: Option<&str>) -> Result<()> {
+    start(device_hint)?;
+    for step in steps() {
+        capture(step.field, device_hint)?;
+    }
+    finish(out_path)
+}
+
 pub fn print_layout() {
-    println!("Campos do mapa PS2:");
-    println!("  Botoes: {}", PS2_BUTTONS.join(", "));
-    println!("  Eixos:  {}", PS2_AXES.join(", "));
+    println!("Campos do mapa PS2 (ordem da calibracao):");
+    for (i, step) in steps().iter().enumerate() {
+        println!("  {:2}. [{:20}] {} -> {}", i + 1, step.part, step.field, step.prompt);
+    }
 }
 
 pub fn check_missing(map: &ControlMap) -> Result<()> {

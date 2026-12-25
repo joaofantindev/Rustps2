@@ -6,7 +6,7 @@ Emulador de PS2 nativo para Linux em Rust (MVP). Estrutura inspirada no pacote `
 
 - Identificacao de ISO9660 (`.iso` ou `.zip` com `.iso`, sem extrair): volume, tamanho, `SYSTEM.CNF`, serial e `BOOT2`.
 - Configuracao em `config.toml`.
-- Leitura de controle PS2 via evdev (`/dev/input/event*`), com calibração guiada por partes salva em `config/controlmap.toml` (TOML) e exportacao para linha `gamecontrollerdb.txt`.
+- Leitura de controle PS2 via evdev (`/dev/input/event*`), com calibração guiada por partes (`pad start` + `pad capture <campo>` + `pad finish`) salva em `config/controlmap.toml` (TOML) e exportação para linha `gamecontrollerdb.txt`.
 - `run` integra configuracao, ISO e leitura do controle. **O nucleo de emulacao (EE/IOP/VU/GS/SPU2) ainda nao foi implementado.**
 
 ## Comandos
@@ -17,6 +17,10 @@ cargo build --release
 ./target/release/rustps2 info "/home/ftn/Downloads/Fast and the Furious The (Europe).zip"
 ./target/release/rustps2 pad list
 ./target/release/rustps2 pad layout
+./target/release/rustps2 pad start
+./target/release/rustps2 pad capture Up        # repita para cada campo pedido
+./target/release/rustps2 pad finish
+# ou, se quiser fazer tudo seguido no terminal:
 ./target/release/rustps2 pad calibrate
 ./target/release/rustps2 pad test
 ./target/release/rustps2 pad export-sdl
