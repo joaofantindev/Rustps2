@@ -22,6 +22,11 @@ pub enum PadCommand {
         #[arg(long)]
         device: Option<String>,
     },
+    /// Mostra eventos brutos do evdev (diagnostico)
+    Raw {
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Inicia uma sessao de calibracao passo a passo
     Start {
         #[arg(long)]
@@ -76,6 +81,7 @@ pub fn run(args: PadArgs) -> Result<()> {
             }
         }
         PadCommand::Test { device } => test(device.as_deref())?,
+        PadCommand::Raw { device } => raw(device.as_deref())?,
         PadCommand::Start { device } => calibrate::start(device.as_deref())?,
         PadCommand::Capture { field, device } => calibrate::capture(&field, device.as_deref())?,
         PadCommand::Block { name, device } => calibrate::block(&name, device.as_deref())?,
@@ -83,6 +89,21 @@ pub fn run(args: PadArgs) -> Result<()> {
         PadCommand::Calibrate { device, out } => calibrate::calibrate(device.as_deref(), out.as_deref())?,
         PadCommand::Layout => calibrate::print_layout(),
         PadCommand::ExportSdl { map } => export_sdl(&map)?,
+    }
+    Ok(())
+}
+
+fn raw(hint: Option<&str>) -> Result<()> {
+    use ::evdev::EventType;
+    let (pad, mut dev) = evdev::open(hint)?;
+    println!("Eventos brutos de {} | botoes: {:?} | eixos: {:?}",
+        pad.name, pad.keys, pad.axes);
+    println!("Pressione botoes / mova eixos. Ctrl+C para sair.");
+    for evt in dev.fetch_events()? {
+        let t = evt.event_type();
+        if t == EventType::KEY || t == EventType::ABSOLUTE {
+            println!("type={:?} code=0x{:04x} value={}", t, evt.code(), evt.value());
+        }
     }
     Ok(())
 }
