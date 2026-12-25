@@ -134,11 +134,16 @@ pub fn next_input(dev: &mut Device, pad: &PadDevice, threshold: f32) -> Result<O
                 } else if norm <= -threshold {
                     -1
                 } else {
-                    0
+                    // somente a zona neutra gera soltura; evitar ruido do sentido oposto
+                    return Ok(Some(RawInput {
+                        binding: Binding::Axis(evt.code(), 0),
+                        pressed: false,
+                        normalized: norm,
+                    }));
                 };
                 return Ok(Some(RawInput {
                     binding: Binding::Axis(evt.code(), dir),
-                    pressed: dir != 0,
+                    pressed: true,
                     normalized: norm,
                 }));
             }
